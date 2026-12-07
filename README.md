@@ -1,19 +1,12 @@
-# Biotech Investment Monitor V3
+# V3.1 interactive dashboard upgrade
 
-Upload the files to the root of your GitHub repository, preserving `.github/workflows/daily.yml`.
+This is a **two-file upgrade** to your already-working V3 repository. Do not delete your existing `monitor.py`, `watchlist.csv`, or `requirements.txt`.
 
-1. In **Settings > Pages**, select **GitHub Actions** as source.
-2. In **Actions > Daily Investment Monitor**, click **Run workflow**.
-3. Once both jobs succeed, open your GitHub Pages URL.
-4. Edit `watchlist.csv` to add companies. Sponsor matching is conservative and may omit subsidiary-sponsored studies.
+1. Upload `dashboard.py` to the repository root.
+2. Replace `.github/workflows/daily.yml` with the version in this package (preserve the directory structure).
+3. Commit changes, then go to **Actions > Daily Investment Monitor > Run workflow**.
+4. After `monitor` and `deploy` succeed, refresh your existing GitHub Pages URL.
 
-## Scope and limitations
-- Automated: latest daily stock closes, news RSS headlines, ClinicalTrials.gov registry primary and study completion dates, 30-day calendar alerts, HTML/JSON output and GitHub Pages deployment.
-- NOT implemented: automated FDA decision dates, clinical readout announcements, SEC filing interpretation, company IR verification, probability models, or automatic historical change detection. These require separate connectors and evidence classification.
-- Registry completion dates are **not** guaranteed clinical readout dates. Date precision and estimated/actual status are shown.
-- News results are unverified and may contain irrelevant items.
-- Data source errors appear in the dashboard; an empty result is not proof that no catalyst exists.
-- The site is PUBLIC. Do not include credentials or private notes.
-- GitHub schedule can run late. It triggers twice in UTC around DST transitions but only publishes when the local hour is 08.
+The new dashboard defaults to 2027, filters by company and 30/60/90-day windows, and hides the full trial list behind an expandable section. No new Python dependencies are required.
 
-Run locally: `pip install -r requirements.txt && python monitor.py`.
+**Data quality:** Trial completion dates are registry milestones, not clinical readout/FDA dates. Phase is not shown because V3 does not supply it. The collector's existing limitations remain. The site is public.
