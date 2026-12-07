@@ -1,15 +1,23 @@
 name: Daily Investment Monitor
+
 on:
   workflow_dispatch:
   schedule:
-    # 07:00 UTC = 08:00 CET; 06:00 UTC = 08:00 CEST.
-    # Both triggers run; guard below allows only the 08:00 Europe/Amsterdam run.
+    # 08:00 Amsterdam: 07:00 UTC winter, 06:00 UTC summer
     - cron: '0 6,7 * * 1-5'
+
 permissions:
   contents: read
+
+concurrency:
+  group: investment-pages
+  cancel-in-progress: false
+
 jobs:
   monitor:
     runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.localtime.outputs.run }}
     steps:
       - name: Check Netherlands local time
         id: localtime
@@ -22,6 +30,7 @@ jobs:
           else
             echo 'run=false' >> "$GITHUB_OUTPUT"
           fi
+
       - uses: actions/checkout@v4
         if: steps.localtime.outputs.run == 'true'
       - uses: actions/setup-python@v5
@@ -32,10 +41,17 @@ jobs:
       - name: Install dependencies
         if: steps.localtime.outputs.run == 'true'
         run: pip install -r requirements.txt
-      - name: Build report
+      - name: Generate investment report
         if: steps.localtime.outputs.run == 'true'
         run: python monitor.py
-      - name: Upload private report artifact
+      - name: Prepare public dashboard
+        if: steps.localtime.outputs.run == 'true'
+        run: |
+          mkdir -p site
+          cp reports/latest.html site/index.html
+          cp reports/latest.json site/latest.json
+          touch site/.nojekyll
+      - name: Upload private run artifact
         if: always() && steps.localtime.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -43,3 +59,23 @@ jobs:
           path: reports/
           if-no-files-found: warn
           retention-days: 30
+      - name: Upload Pages artifact
+        if: steps.localtime.outputs.run == 'true'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    if: needs.monitor.outputs.should_run == 'true'
+    needs: monitor
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy dashboard to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
