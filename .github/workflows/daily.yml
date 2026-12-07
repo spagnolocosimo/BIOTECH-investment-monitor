@@ -1,0 +1,45 @@
+name: Daily Investment Monitor
+on:
+  workflow_dispatch:
+  schedule:
+    # 07:00 UTC = 08:00 CET; 06:00 UTC = 08:00 CEST.
+    # Both triggers run; guard below allows only the 08:00 Europe/Amsterdam run.
+    - cron: '0 6,7 * * 1-5'
+permissions:
+  contents: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Netherlands local time
+        id: localtime
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          HOUR=$(TZ=Europe/Amsterdam date +%H)
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$HOUR" = "08" ]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.localtime.outputs.run == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.localtime.outputs.run == 'true'
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install dependencies
+        if: steps.localtime.outputs.run == 'true'
+        run: pip install -r requirements.txt
+      - name: Build report
+        if: steps.localtime.outputs.run == 'true'
+        run: python monitor.py
+      - name: Upload private report artifact
+        if: always() && steps.localtime.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: investment-report-${{ github.run_id }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 30
