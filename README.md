@@ -1,33 +1,37 @@
-# Daily Investment Monitor (Python + GitHub Actions)
+# Daily Investment Monitor with Catalyst Calendar
 
-## What it does
-- Reads `watchlist.csv` (currently BEAM, CRSP, RXRX, ALNY, BMRN, VRTX).
-- Fetches the last two available daily closing prices with `yfinance` and computes the close-to-close change.
-- Retrieves up to three recent Google News RSS headlines per company.
-- Produces `reports/latest.html`, `reports/latest.json`, and date-stamped copies.
-- Uploads reports as **GitHub Actions artifacts**. No email or public website is configured.
+## GitHub installation
+1. Create or open your **private personal** GitHub repository.
+2. Extract the ZIP and upload its contents into the repository root, preserving `.github/workflows/daily.yml`.
+3. Replace the old `monitor.py` with this version; keep `watchlist.csv`, `catalysts.csv`, `requirements.txt`, and `.github/workflows/daily.yml`.
+4. Commit the changes. Go to **Actions > Daily Investment Monitor > Run workflow**.
+5. Download the run artifact and open `latest.html`. The JSON report is also included.
 
-## Quick start: GitHub
-1. Create a **private** GitHub repository on your personal account, not a company account.
-2. Upload the contents of this ZIP, **including** `.github/workflows/daily.yml` (hidden folder).
-3. Open repository **Actions** > **Daily Investment Monitor** > **Run workflow**.
-4. After completion, open the workflow run and download the `investment-report-...` artifact ZIP.
-5. Open `latest.html` locally. Scheduled runs occur weekdays at approximately **08:00 Netherlands time**; GitHub schedules may be delayed.
+## Files
+- `monitor.py`: prices, news, catalyst validation, upcoming alerts, HTML/JSON output.
+- `watchlist.csv`: six starter biotech stocks; edit as needed.
+- `catalysts.csv`: manually curated *watch topics*, not verified scheduled events.
+- `requirements.txt`: Python dependency.
+- `.github/workflows/daily.yml`: weekday scheduled run and artifact upload.
 
-## Run locally
+## Catalyst CSV rules
+- Columns: `ticker,catalyst,target_date,date_precision,category,impact,status,source_url`.
+- `date_precision` is `Exact`, `Month`, `Quarter`, or `TBD`. Leave `target_date` blank unless precision is `Exact`; for an exact date use `YYYY-MM-DD`.
+- `status` is `Expected`, `Confirmed`, `Completed`, `Delayed`, or `Cancelled`.
+- `Confirmed` requires an exact date and a source URL; this checks completeness **only**, not whether the source actually verifies the claim.
+- Upcoming alerts require a valid exact date within 30 days and status `Expected` or `Confirmed`.
+- Update source URLs and event statuses manually after checking primary sources. The sample entries have unknown dates.
+
+## Local run
 ```bash
 python -m pip install -r requirements.txt
 python monitor.py
 ```
 Then open `reports/latest.html`.
 
-## Edit watchlist
-Edit `watchlist.csv`; keep the header `ticker,company,sector,priority`.
-
-## Limitations / data quality
-- `yfinance` is an unofficial Yahoo Finance interface; data can be delayed, corrected, rate-limited, or unavailable. It may require a review of terms for your intended use.
-- RSS search results are headlines, not independently verified company announcements. Some headlines may be irrelevant or missing.
-- No market caps, valuation models, catalyst calendar, AI analysis, probability forecasts, or email delivery are implemented yet. This is a reliable *first-stage data collector* with visible failures, not a full analyst system.
-- Prices are the latest available daily **closes**. At 08:00 in the Netherlands, the latest US close normally belongs to the prior US trading day.
-- The workflow exits nonzero when no quotes are available, but still uploads any report artifacts.
-- Do not store employer documents, credentials, or proprietary research in this repository.
+## Notes
+- Market data comes from unofficial `yfinance` and may be delayed, unavailable, or subject to provider terms.
+- News comes from Google News RSS search and may be irrelevant or incomplete. Headlines do not establish catalyst outcomes.
+- GitHub scheduled runs can be delayed. Workflow uses UTC triggers with an Amsterdam local-time guard.
+- Reports are private workflow artifacts, not emails or public websites.
+- No trades, automatic source verification, or investment recommendations.
