@@ -1,0 +1,7 @@
+ticker,company,sector,priority
+BEAM,Beam Therapeutics,Biotech,High
+CRSP,CRISPR Therapeutics,Biotech,High
+RXRX,Recursion Pharmaceuticals,Biotech,High
+ALNY,Alnylam Pharmaceuticals,Biotech,High
+BMRN,BioMarin Pharmaceutical,Biotech,Medium
+VRTX,Vertex Pharmaceuticals,Biotech,Medium
