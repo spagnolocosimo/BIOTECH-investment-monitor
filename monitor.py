@@ -1,285 +1,93 @@
 #!/usr/bin/env python3
-"""Daily investment watchlist, headlines, and manually verified catalyst calendar.
-
-Inputs (beside this script): watchlist.csv and optional catalysts.csv.
-Outputs: reports/latest.{html,json} and reports/YYYY-MM-DD.{html,json}.
-No trades, predictions, or automatic verification of clinical events.
-"""
-import csv
-import datetime as dt
-import html
-import json
-import pathlib
-import sys
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
+"""V3 daily monitor: prices, registry milestones, news and public HTML."""
+import csv, datetime as dt, html, json, pathlib, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
-
-ROOT = pathlib.Path(__file__).resolve().parent
-OUT = ROOT / 'reports'
-LOCAL_TZ = ZoneInfo('Europe/Amsterdam')
-VALID_STATUSES = {'Expected', 'Confirmed', 'Completed', 'Delayed', 'Cancelled'}
-VALID_PRECISIONS = {'Exact', 'Month', 'Quarter', 'TBD'}
-
-
-def esc(value):
-    return html.escape(str(value), quote=True)
-
-
-def safe_url(value):
-    url = (value or '').strip()
-    parsed = urllib.parse.urlparse(url)
-    return url if parsed.scheme in ('https', 'http') and parsed.netloc else ''
-
-
-def read_watchlist():
-    with (ROOT / 'watchlist.csv').open(newline='', encoding='utf-8-sig') as file:
-        reader = csv.DictReader(file)
-        required = {'ticker', 'company'}
-        if not required.issubset(reader.fieldnames or []):
-            raise ValueError('watchlist.csv must have ticker and company columns')
-        return [row for row in reader if (row.get('ticker') or '').strip()]
-
-
-def fetch_quote(ticker):
+ROOT=pathlib.Path(__file__).resolve().parent
+TODAY=dt.datetime.now(ZoneInfo('Europe/Amsterdam')).date()
+SPONSORS={'BEAM':'Beam Therapeutics','CRSP':'CRISPR Therapeutics','RXRX':'Recursion Pharmaceuticals','ALNY':'Alnylam Pharmaceuticals','BMRN':'BioMarin Pharmaceutical','VRTX':'Vertex Pharmaceuticals'}
+ACTIVE={'RECRUITING','NOT_YET_RECRUITING','ACTIVE_NOT_RECRUITING','ENROLLING_BY_INVITATION','SUSPENDED'}
+def get_json(url):
+    req=urllib.request.Request(url,headers={'User-Agent':'PersonalInvestmentMonitor/3.0','Accept':'application/json'})
+    with urllib.request.urlopen(req,timeout=25) as response:return json.load(response)
+def quote(ticker):
     import yfinance as yf
-    frame = yf.Ticker(ticker).history(period='7d', interval='1d', auto_adjust=False)
-    frame = frame.dropna(subset=['Close'])
-    if len(frame) < 2:
-        raise ValueError('Fewer than two daily closing prices returned')
-    latest, prior = frame.iloc[-1], frame.iloc[-2]
-    price, previous = float(latest['Close']), float(prior['Close'])
-    if price <= 0 or previous <= 0:
-        raise ValueError('Invalid nonpositive closing price')
-    return {'price': round(price, 4), 'previous_close': round(previous, 4),
-            'change_pct': round((price / previous - 1) * 100, 2),
-            'as_of': frame.index[-1].date().isoformat(), 'currency': 'USD'}
-
-
-def fetch_news(company, ticker, limit=3):
-    # Headlines are unverified search results, not verified clinical events.
-    query = urllib.parse.quote(f'"{company}" stock OR {ticker} when:3d')
-    url = f'https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en'
-    request = urllib.request.Request(
-        url, headers={'User-Agent': 'Mozilla/5.0 InvestmentResearchMonitor/1.0'})
-    with urllib.request.urlopen(request, timeout=18) as response:
-        root = ET.fromstring(response.read())
-    return [{'title': item.findtext('title', ''),
-             'url': item.findtext('link', ''),
-             'published': item.findtext('pubDate', '')}
-            for item in root.findall('./channel/item')[:limit]]
-
-
-def load_catalysts(today=None):
-    """Validate manually curated catalysts; never infer an exact date."""
-    path = ROOT / 'catalysts.csv'
-    if not path.exists():
-        print('Warning: catalysts.csv missing; calendar will be empty', file=sys.stderr)
-        return []
-    today = today or dt.datetime.now(LOCAL_TZ).date()
-    required = {'ticker', 'catalyst', 'target_date', 'date_precision',
-                'category', 'impact', 'status', 'source_url'}
-    catalysts = []
-    with path.open(newline='', encoding='utf-8-sig') as file:
-        reader = csv.DictReader(file)
-        if not required.issubset(reader.fieldnames or []):
-            raise ValueError('catalysts.csv missing columns: ' +
-                             ', '.join(sorted(required - set(reader.fieldnames or []))))
-        for line_number, row in enumerate(reader, start=2):
-            item = {key: (value or '').strip() for key, value in row.items() if key}
-            item['ticker'] = item['ticker'].upper()
-            item['days_remaining'] = None
-            item['validation_errors'] = []
-            item['source_verified'] = False  # Cannot be determined from a URL alone.
-            precision_raw = item['date_precision'].strip()
-            precision = 'TBD' if precision_raw.upper() == 'TBD' or not precision_raw else precision_raw.title()
-            status = item['status'].title() or 'Expected'
-            item['date_precision'], item['status'] = precision, status
-            if not item['ticker'] or not item['catalyst']:
-                item['validation_errors'].append('Ticker and catalyst are required')
-            if precision not in VALID_PRECISIONS:
-                item['validation_errors'].append('Unsupported date precision')
-            if status not in VALID_STATUSES:
-                item['validation_errors'].append('Unsupported status')
-            date_string = item['target_date']
-            if precision == 'Exact':
-                if not date_string:
-                    item['validation_errors'].append('Exact date is missing')
-                else:
-                    try:
-                        target = dt.date.fromisoformat(date_string)
-                        if target.isoformat() != date_string:
-                            raise ValueError('Use YYYY-MM-DD')
-                        item['days_remaining'] = (target - today).days
-                    except ValueError:
-                        item['validation_errors'].append('Invalid exact date; use YYYY-MM-DD')
-            elif date_string:
-                # For Month/Quarter, the target_date must remain blank: no fake day.
-                item['validation_errors'].append('Only Exact precision supports target_date')
-            url = item['source_url']
-            if url and not safe_url(url):
-                item['validation_errors'].append('Invalid source URL')
-            if status == 'Confirmed':
-                if precision != 'Exact' or item['days_remaining'] is None:
-                    item['validation_errors'].append('Confirmed requires an exact date')
-                if not safe_url(url):
-                    item['validation_errors'].append('Confirmed requires a source URL')
-            if item['validation_errors']:
-                print(f'Catalyst CSV line {line_number}: ' +
-                      '; '.join(item['validation_errors']), file=sys.stderr)
-            catalysts.append(item)
-    return sorted(catalysts, key=lambda item: (
-        item['days_remaining'] is None,
-        item['days_remaining'] if item['days_remaining'] is not None else float('inf'),
-        item['ticker']))
-
-
-def get_upcoming_catalysts(catalysts, days=30):
-    return sorted((item for item in catalysts
-                   if not item['validation_errors']
-                   and item['status'] in {'Expected', 'Confirmed'}
-                   and item['days_remaining'] is not None
-                   and 0 <= item['days_remaining'] <= days),
-                  key=lambda item: item['days_remaining'])
-
-
-def catalyst_timing(item):
-    remaining = item['days_remaining']
-    if item['validation_errors']:
-        return 'Invalid record'
-    if remaining is None:
-        return item['date_precision'] if item['date_precision'] != 'TBD' else 'Date TBD'
-    if item['status'] in {'Cancelled', 'Completed', 'Delayed'}:
-        return item['status']
-    if remaining < 0:
-        return 'Past target date (outcome unverified)'
-    if remaining <= 7:
-        return 'Imminent (0-7 days)'
-    if remaining <= 30:
-        return 'Upcoming (8-30 days)'
-    return 'Scheduled (>30 days)'
-
-
-def render_html(data):
-    blocks = [
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>Daily Investment Monitor</title><style>'
-        'body{font:16px system-ui;max-width:1100px;margin:35px auto;padding:0 20px;color:#1c2937}'
-        'table{border-collapse:collapse;width:100%}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left;vertical-align:top}'
-        'th{background:#eef3f9}.up{color:#087a41}.down{color:#b52c36}'
-        '.note{color:#586778;font-size:.9em}section{margin-top:30px}a{color:#1264a3}'
-        '.scroll{overflow-x:auto}</style></head><body>',
-        '<h1>Daily Investment Monitor</h1>',
-        f'<p class="note">Generated UTC: {esc(data["generated_utc"])}. '
-        'Prices are latest available daily closes, not live quotes.</p>',
-        '<h2>Stock prices</h2><div class="scroll"><table><thead><tr>'
-        '<th>Ticker</th><th>Company</th><th>Close (USD)</th><th>Daily change</th>'
-        '<th>Price date</th><th>Status</th></tr></thead><tbody>'
-    ]
-    for row in data['stocks']:
-        quote = row.get('quote')
-        change = quote.get('change_pct') if quote else None
-        change_text = f'{change:+.2f}%' if change is not None else 'N/A'
-        css = 'up' if change is not None and change >= 0 else 'down'
-        blocks.append(
-            f'<tr><td>{esc(row["ticker"])}</td><td>{esc(row["company"])}</td>'
-            f'<td>{esc(quote["price"] if quote else "N/A")}</td>'
-            f'<td class="{css}">{esc(change_text)}</td>'
-            f'<td>{esc(quote["as_of"] if quote else "N/A")}</td>'
-            f'<td>{esc(row.get("quote_error", "OK"))}</td></tr>')
-    blocks.append('</tbody></table></div>')
-    upcoming = data['upcoming_catalysts']
-    blocks.append(f'<h2>Upcoming catalysts (next 30 days): {len(upcoming)}</h2>')
-    if upcoming:
-        blocks.append('<ul>')
-        for item in upcoming:
-            blocks.append(f'<li>{esc(item["ticker"])}: {esc(item["catalyst"])} '
-                          f'({esc(item["target_date"])}, {item["days_remaining"]} days; '
-                          f'{esc(item["status"])})</li>')
-        blocks.append('</ul>')
-    else:
-        blocks.append('<p>No valid exact-date catalysts within 30 days. '
-                      'Undated milestones are not included in alerts.</p>')
-    blocks.append('<h2>Catalyst calendar (manually curated)</h2><p class="note">'
-                  'Confirmed means the CSV records a confirmed status, not that the script '
-                  'independently verified the underlying source. Month/quarter labels are '
-                  'not exact dates.</p>')
-    blocks.append('<div class="scroll"><table><thead><tr><th>Ticker</th><th>Catalyst</th>'
-                  '<th>Target date</th><th>Precision</th><th>Category</th><th>Impact</th>'
-                  '<th>Status</th><th>Timing</th><th>Source</th><th>Validation</th>'
-                  '</tr></thead><tbody>')
-    if not data['catalysts']:
-        blocks.append('<tr><td colspan="10">No catalyst records available.</td></tr>')
-    for item in data['catalysts']:
-        url = safe_url(item.get('source_url'))
-        source = f'<a href="{esc(url)}" rel="noopener noreferrer">Source</a>' if url else 'Not provided'
-        validation = '; '.join(item['validation_errors']) or 'OK (not independently verified)'
-        blocks.append('<tr>' + ''.join(f'<td>{esc(value)}</td>' for value in (
-            item['ticker'], item['catalyst'], item['target_date'] or 'TBD',
-            item['date_precision'], item['category'], item['impact'], item['status'],
-            catalyst_timing(item))) + f'<td>{source}</td><td>{esc(validation)}</td></tr>')
-    blocks.append('</tbody></table></div><h2>Company headlines (unverified)</h2>')
-    for row in data['stocks']:
-        blocks.append(f'<section><h3>{esc(row["ticker"])}: {esc(row["company"])}</h3><ul>')
-        if not row['news']:
-            blocks.append('<li>No headlines retrieved; this does not mean no developments occurred.</li>')
-        for item in row['news']:
-            url = safe_url(item['url'])
-            if url:
-                blocks.append(f'<li><a href="{esc(url)}" rel="noopener noreferrer">'
-                              f'{esc(item["title"])}</a> '
-                              f'<span class="note">{esc(item["published"])}</span></li>')
-        blocks.append('</ul></section>')
-    blocks.append('<p class="note">Source: Yahoo Finance data via unofficial yfinance; '
-                  'Google News RSS for headlines. Prices and news may be delayed or incomplete. '
-                  'Catalysts are manually entered and not automatically verified. '
-                  'Verify primary sources before making decisions. No investment recommendations '
-                  'or probabilities are generated.</p></body></html>')
-    return ''.join(blocks)
-
-
+    frame=yf.Ticker(ticker).history(period='7d',interval='1d',auto_adjust=False).dropna(subset=['Close'])
+    if len(frame)<2:raise ValueError('Insufficient closing prices')
+    a,b=float(frame.iloc[-1]['Close']),float(frame.iloc[-2]['Close'])
+    return {'close':round(a,4),'change_pct':round((a/b-1)*100,2),'date':frame.index[-1].date().isoformat()}
+def news(company,ticker):
+    q=urllib.parse.quote(f'"{company}" stock when:3d')
+    req=urllib.request.Request(f'https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en',headers={'User-Agent':'Mozilla/5.0'})
+    with urllib.request.urlopen(req,timeout=20) as r:root=ET.fromstring(r.read())
+    return [{'title':i.findtext('title',''),'url':i.findtext('link','')} for i in root.findall('./channel/item')[:3]]
+def trials(ticker,sponsor):
+    results=[]; seen=set(); token=None
+    for _ in range(3):
+        params={'query.spons':f'"{sponsor}"','pageSize':100,'format':'json'}
+        if token:params['pageToken']=token
+        data=get_json('https://clinicaltrials.gov/api/v2/studies?'+urllib.parse.urlencode(params))
+        for study in data.get('studies',[]):
+            p=study.get('protocolSection',{}); ident=p.get('identificationModule',{}); status=p.get('statusModule',{}); sc=p.get('sponsorCollaboratorsModule',{})
+            orgs=[sc.get('leadSponsor',{}).get('name','')]+[x.get('name','') for x in sc.get('collaborators',[])]
+            if not any(sponsor.casefold() in name.casefold() for name in orgs):continue
+            nct=ident.get('nctId','')
+            if not nct or nct in seen or status.get('overallStatus') not in ACTIVE:continue
+            seen.add(nct)
+            for label,key in [('Primary completion','primaryCompletionDateStruct'),('Study completion','completionDateStruct')]:
+                ds=status.get(key,{}) or {}; raw=ds.get('date','')
+                precision='TBD'; days=None
+                try:
+                    if len(raw)==10:
+                        date=dt.date.fromisoformat(raw);days=(date-TODAY).days;precision='Day'
+                    elif len(raw)==7 and raw[4]=='-' and 1<=int(raw[5:])<=12:precision='Month'
+                    else:continue
+                except (ValueError,TypeError):continue
+                if raw[:4].isdigit() and int(raw[:4])<TODAY.year-1:continue
+                results.append({'ticker':ticker,'title':label+': '+ident.get('briefTitle',nct),'date':raw,'precision':precision,'days_remaining':days,'nct':nct,'date_type':ds.get('type','UNKNOWN'),'status':status.get('overallStatus',''),'source':'https://clinicaltrials.gov/study/'+nct,'note':'Registry completion milestone, NOT a readout/FDA decision'})
+        token=data.get('nextPageToken')
+        if not token:break
+    return results
+def esc(x):return html.escape(str(x),quote=True)
+def safe_link(url):
+    p=urllib.parse.urlparse(url)
+    return url if p.scheme=='https' and p.netloc else ''
+def render(data):
+    s=['<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Biotech Investment Monitor</title><style>body{font:16px system-ui;max-width:1150px;margin:30px auto;padding:0 20px;color:#203044}table{border-collapse:collapse;width:100%}td,th{padding:9px;border-bottom:1px solid #ddd;text-align:left}th{background:#eaf0f7}.muted{color:#607080}section{margin:25px 0}a{color:#165d9c}.wrap{overflow-x:auto}</style></head><body><h1>Biotech Investment Monitor V3</h1>',f'<p class="muted">Updated UTC: {esc(data["generated_utc"])}. Latest available daily closes, not live quotes.</p>','<h2>Market</h2><div class="wrap"><table><tr><th>Ticker</th><th>Company</th><th>Close USD</th><th>Change</th><th>As of</th><th>Data status</th></tr>']
+    for r in data['stocks']:
+        q=r.get('quote',{});s.append('<tr>'+''.join(f'<td>{esc(x)}</td>' for x in [r['ticker'],r['company'],q.get('close','N/A'),str(q.get('change_pct','N/A'))+'%' if q else 'N/A',q.get('date','N/A'),r.get('quote_error','OK')])+'</tr>')
+    s.append('</table></div><h2>ClinicalTrials.gov milestones</h2><p class="muted">Dates are registry estimates or actual completion dates, NOT clinical readouts, trial success, or FDA decisions. "Day" indicates registry date precision, not event certainty.</p>')
+    s.append('<p>Exact-date milestones in next 30 days: <b>'+str(len(data['upcoming']))+'</b></p><div class="wrap"><table><tr><th>Ticker</th><th>Trial / milestone</th><th>Date</th><th>Precision</th><th>Estimate/actual</th><th>Days</th><th>Source</th></tr>')
+    for c in data['catalysts']:
+        s.append('<tr>'+''.join(f'<td>{esc(x)}</td>' for x in [c['ticker'],c['title'],c['date'],c['precision'],c['date_type'],c['days_remaining'] if c['days_remaining'] is not None else 'N/A'])+f'<td><a href="{esc(c["source"])}">Trial</a></td></tr>')
+    s.append('</table></div><h2>News headlines (unverified)</h2>')
+    for r in data['stocks']:
+        s.append(f'<section><h3>{esc(r["ticker"])}: {esc(r["company"])}</h3><ul>')
+        for n in r.get('news',[]):
+            url=safe_link(n['url'])
+            if url:s.append(f'<li><a href="{esc(url)}">{esc(n["title"])}</a></li>')
+        if not r.get('news'):s.append('<li>No headlines retrieved</li>')
+        s.append('</ul></section>')
+    s.append('<h2>Data quality</h2><p class="muted">'+esc(json.dumps(data['errors']))+'</p><p class="muted">Public market research only. Data may be incomplete or delayed. No automatic regulatory-decision discovery or source verification is claimed.</p></body></html>')
+    return ''.join(s)
 def main():
-    OUT.mkdir(exist_ok=True)
-    now = dt.datetime.now(dt.timezone.utc)
-    today = now.astimezone(LOCAL_TZ).date().isoformat()
-    catalysts = load_catalysts(today=dt.date.fromisoformat(today))
-    rows = []
-    for stock in read_watchlist():
-        row = dict(stock)
-        ticker = row['ticker'].strip().upper()
-        row['ticker'] = ticker
-        try:
-            row['quote'] = fetch_quote(ticker)
-            print(f'{ticker}: quote OK ({row["quote"]["as_of"]})')
-        except Exception as exc:
-            row['quote_error'] = f'{type(exc).__name__}: {exc}'
-            print(f'{ticker}: quote unavailable: {exc}', file=sys.stderr)
-        try:
-            row['news'] = fetch_news(row['company'], ticker)
-        except Exception as exc:
-            row['news'] = []
-            row['news_error'] = f'{type(exc).__name__}: {exc}'
-            print(f'{ticker}: news unavailable: {exc}', file=sys.stderr)
-        rows.append(row)
-    data = {
-        'generated_utc': now.isoformat(), 'stocks': rows,
-        'catalysts': catalysts,
-        'upcoming_catalysts': get_upcoming_catalysts(catalysts),
-        'disclaimer': 'Informational research only; catalyst status and sources are not independently verified.'
-    }
-    json_text = json.dumps(data, indent=2, ensure_ascii=False)
-    html_text = render_html(data)
-    for stem in ('latest', today):
-        (OUT / f'{stem}.json').write_text(json_text, encoding='utf-8')
-        (OUT / f'{stem}.html').write_text(html_text, encoding='utf-8')
-    print('Created reports/latest.html and reports/latest.json')
-    if not any('quote' in row for row in rows):
-        print('WARNING: no usable prices retrieved', file=sys.stderr)
-        return 2
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())
+    with (ROOT/'watchlist.csv').open(newline='',encoding='utf-8-sig') as f:watchlist=list(csv.DictReader(f))
+    rows=[]; all_trials=[]; errors={}
+    for w in watchlist:
+        ticker=w['ticker'].strip().upper(); company=w['company']; r={'ticker':ticker,'company':company}
+        try:r['quote']=quote(ticker)
+        except Exception as e:r['quote_error']=str(e);errors[ticker+'_quote']=str(e)
+        try:r['news']=news(company,ticker)
+        except Exception as e:r['news']=[];errors[ticker+'_news']=str(e)
+        try:all_trials.extend(trials(ticker,SPONSORS.get(ticker,company)))
+        except Exception as e:errors[ticker+'_trials']=str(e)
+        rows.append(r)
+    all_trials.sort(key=lambda c:(c['days_remaining'] is None,c['days_remaining'] if c['days_remaining'] is not None else 999999,c['ticker']))
+    upcoming=[c for c in all_trials if c['days_remaining'] is not None and 0<=c['days_remaining']<=30]
+    data={'generated_utc':dt.datetime.now(dt.timezone.utc).isoformat(),'stocks':rows,'catalysts':all_trials,'upcoming':upcoming,'errors':errors}
+    out=ROOT/'reports';out.mkdir(exist_ok=True)
+    for stem in ('latest',TODAY.isoformat()):
+        (out/(stem+'.json')).write_text(json.dumps(data,indent=2),encoding='utf-8')
+        (out/(stem+'.html')).write_text(render(data),encoding='utf-8')
+    print('Quotes:',sum('quote' in r for r in rows),'Trials:',len(all_trials),'Upcoming:',len(upcoming),'Errors:',errors)
+    return 0 if any('quote' in r for r in rows) else 2
+if __name__=='__main__':raise SystemExit(main())
